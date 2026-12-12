@@ -16,12 +16,9 @@ Including another URLconf
 """
 from django.contrib import admin
 from django.urls import path,include
-<<<<<<< HEAD
 def home(request):
     return JsonResponse({"status": "ok", "service": "Daraja STK Push API"})
 
-=======
->>>>>>> f891b33 (stk-push)
 
 urlpatterns = [
     path('admin/', admin.site.urls),
