@@ -86,7 +86,7 @@ def payment_view(request):
     return render(request, "payment_form.html", {"form": form})
 
 
-def initiate_stk_push(phone, amount):
+def initiate_stk_push(phone, amount, account_reference="Payment"):
     if not _daraja_configured():
         raise RuntimeError("M-Pesa credentials and callback URL are not configured on the server.")
     token = generate_access_token()
@@ -101,6 +101,7 @@ def initiate_stk_push(phone, amount):
         "PartyB": MPESA_SHORTCODE,
         "PhoneNumber": phone,
         "CallBackURL": MPESA_CALLBACK_URL,
+        "AccountReference": "Payment",
         "TransactionDesc": "Payment",
 
         
