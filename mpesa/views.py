@@ -85,87 +85,169 @@ def payment_view(request):
 
     return render(request, "payment_form.html", {"form": form})
 
-# Query STK Push status
-def query_stk_push(checkout_request_id):
-    print("Quering...")
+
+def initiate_stk_push(phone, amount):
+    if not _daraja_configured():
+        raise RuntimeError("M-Pesa credentials and callback URL are not configured on the server.")
+    token = generate_access_token()
+    password, timestamp = daraja_password()
+    payload = {
+        "BusinessShortCode": MPESA_SHORTCODE,
+        "Password": password,
+        "Timestamp": timestamp,
+        "TransactionType": "CustomerPayBillOnline",
+        "Amount": int(amount),
+        "PartyA": phone,
+        "PartyB": MPESA_SHORTCODE,
+        "PhoneNumber": phone,
+        "CallBackURL": MPESA_CALLBACK_URL,
+        "TransactionDesc": "Payment",
+
+        
+    }
+    response = requests.post(
+        f"{MPESA_BASE_URL}/mpesa/stkpush/v1/processrequest", json=payload,
+        headers={"Authorization": f"Bearer {token}"}, timeout=25,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def query_stk_push(checkout_id):
+    if not _daraja_configured():
+        raise RuntimeError("M-Pesa credentials are not configured.")
+    token = generate_access_token()
+    password, timestamp = daraja_password()
+    payload = {
+        "BusinessShortCode": MPESA_SHORTCODE,
+        "Password": password,
+        "Timestamp": timestamp,
+        "CheckoutRequestID": checkout_id,
+    }
+    response = requests.post(
+        f"{MPESA_BASE_URL}/mpesa/stkpushquery/v1/query", json=payload,
+        headers={"Authorization": f"Bearer {token}"}, timeout=25,
+    )
+    response.raise_for_status()
+    return response.json()
+
+
+def finalize_payment(checkout_id, result_code, metadata=None):
+    metadata = metadata or {}
+    with transaction.atomic():
+        payment = Payment.objects.select_for_update().select_related("booking").filter(checkout_request_id=checkout_id).first()
+        if payment is None:
+            return None
+        if payment.status != Payment.StatusChoices.PENDING:
+            receipt = metadata.get("MpesaReceiptNumber")
+            if receipt and not payment.mpesa_receipt_number:
+                payment.mpesa_receipt_number = receipt
+                payment.save(update_fields=["mpesa_receipt_number", "updated_at"])
+            return payment
+        if int(result_code) == 0:
+            paid_amount = metadata.get("Amount")
+            if paid_amount is not None and int(float(paid_amount)) != int(payment.amount):
+                logger.error("M-Pesa amount mismatch for checkout %s", checkout_id)
+                return payment
+            payment.status = Payment.StatusChoices.COMPLETED
+            payment.mpesa_receipt_number = metadata.get("MpesaReceiptNumber")
+            payment.booking.payment_status = Booking.PaymentStatus.PAID
+            payment.booking.save(update_fields=["payment_status"])
+        elif int(result_code) == 1032:
+            payment.status = Payment.StatusChoices.CANCELED
+            payment.booking.payment_status = Booking.PaymentStatus.FAILED
+            payment.booking.save(update_fields=["payment_status"])
+        else:
+            payment.status = Payment.StatusChoices.FAILED
+            payment.booking.payment_status = Booking.PaymentStatus.FAILED
+            payment.booking.save(update_fields=["payment_status"])
+        payment.save()
+        return payment
+
+
+def payment_metadata(callback):
+    items = callback.get("CallbackMetadata", {}).get("Item", [])
+    return {item.get("Name"): item.get("Value") for item in items if item.get("Name")}
+
+
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def stk_push_view(request):
     try:
-        token = generate_access_token()
-        headers = {"Authorization": f"Bearer {token}", "Content-Type": "application/json"}
+        booking = Booking.objects.get(pk=request.data.get("booking_id"), user=request.user)
+        phone = format_phone_number(request.data.get("phone"))
+    except Booking.DoesNotExist:
+        return Response({"error": "Booking not found."}, status=status.HTTP_404_NOT_FOUND)
+    except ValueError as error:
+        return Response({"error": str(error)}, status=status.HTTP_400_BAD_REQUEST)
+    if booking.payment_status == Booking.PaymentStatus.PAID:
+        return Response({"error": "This booking has already been paid."}, status=status.HTTP_409_CONFLICT)
+    if booking.room.currency not in {"KSH", "KES"}:
+        return Response({"error": "This room must be priced in Kenyan Shillings before M-Pesa payment can be accepted."}, status=status.HTTP_400_BAD_REQUEST)
+    if booking.payments.filter(status=Payment.StatusChoices.PENDING, created_at__gte=timezone.now() - RETRY_COOLDOWN).exists():
+        return Response({"error": "An M-Pesa prompt was recently sent. Check your phone."}, status=status.HTTP_409_CONFLICT)
+    try:
+        result = initiate_stk_push(phone, int(booking.total_price), f"ZARA-{booking.id}")
+    except (requests.RequestException, RuntimeError, KeyError) as error:
+        logger.exception("Unable to initiate M-Pesa payment")
+        return Response({"error": str(error)}, status=status.HTTP_502_BAD_GATEWAY)
+    if result.get("ResponseCode") != "0" or not result.get("CheckoutRequestID"):
+        return Response({"error": result.get("errorMessage") or result.get("ResponseDescription") or "M-Pesa did not accept the request."}, status=status.HTTP_502_BAD_GATEWAY)
+    payment = Payment.objects.create(
+        booking=booking, phone_number=phone, amount=booking.total_price,
+        checkout_request_id=result["CheckoutRequestID"],
+        merchant_request_id=result.get("MerchantRequestID"),
+        status=Payment.StatusChoices.PENDING,
+    )
+    return Response({"payment_id": payment.id, "checkout_request_id": payment.checkout_request_id, "status": payment.status}, status=status.HTTP_201_CREATED)
 
-        timestamp = datetime.now().strftime('%Y%m%d%H%M%S')
-        password = base64.b64encode(
-            (MPESA_SHORTCODE + MPESA_PASSKEY + timestamp).encode()
-        ).decode()
 
-        request_body = {
-            "BusinessShortCode": MPESA_SHORTCODE,
-            "Password": password,
-            "Timestamp": timestamp,
-            "CheckoutRequestID": checkout_request_id
-        }
-
-        response = requests.post(
-            f"{MPESA_BASE_URL}/mpesa/stkpushquery/v1/query",
-            json=request_body,
-            headers=headers,
-        )
-        print(response.json())
-        return response.json()
-
-    except requests.RequestException as e:
-        print(f"Error querying STK status: {str(e)}")
-        return {"error": str(e)}
-
-# View to query the STK status and return it to the frontend
-def stk_status_view(request):
-    if request.method == 'POST':
-        try:
-            # Parse the JSON body
-            data = json.loads(request.body)
-            checkout_request_id = data.get('checkout_request_id')
-            print("CheckoutRequestID:", checkout_request_id)
-
-            # Query the STK push status using your backend function
-            status = query_stk_push(checkout_request_id)
-
-            # Return the status as a JSON response
-            return JsonResponse({"status": status})
-        except json.JSONDecodeError:
-            return JsonResponse({"error": "Invalid JSON body"}, status=400)
-
-    return JsonResponse({"error": "Invalid request method"}, status=405)
-
-@csrf_exempt  # To allow POST requests from external sources like M-Pesa
+@csrf_exempt
 def payment_callback(request):
     if request.method != "POST":
-        return HttpResponseBadRequest("Only POST requests are allowed")
-
+        return HttpResponseBadRequest("Only POST requests are allowed.")
     try:
-        callback_data = json.loads(request.body)  # Parse the request body
-        result_code = callback_data["Body"]["stkCallback"]["ResultCode"]
+        payload = json.loads(request.body or "{}")
+        callback = payload["Body"]["stkCallback"]
+        checkout_id = callback["CheckoutRequestID"]
+        result_code = int(callback["ResultCode"])
+        metadata = payment_metadata(callback)
+        finalize_payment(checkout_id, result_code, metadata)
+        return JsonResponse({"ResultCode": 0, "ResultDesc": "Callback processed."})
+    except (ValueError, KeyError, TypeError, json.JSONDecodeError) as error:
+        logger.exception("Invalid M-Pesa callback")
+        return HttpResponseBadRequest(f"Invalid callback payload: {error}")
 
-        if result_code == 0:
-            # Successful transaction
-            checkout_id = callback_data["Body"]["stkCallback"]["CheckoutRequestID"]
-            metadata = callback_data["Body"]["stkCallback"]["CallbackMetadata"]["Item"]
 
-            amount = next(item["Value"] for item in metadata if item["Name"] == "Amount")
-            mpesa_code = next(item["Value"] for item in metadata if item["Name"] == "MpesaReceiptNumber")
-            phone = next(item["Value"] for item in metadata if item["Name"] == "PhoneNumber")
+def owned_payment(checkout_id, user):
+    return Payment.objects.filter(checkout_request_id=checkout_id, booking__user=user).first()
 
-            # Save transaction to the database
-            Transaction.objects.create(
-                amount=amount, 
-                checkout_id=checkout_id, 
-                mpesa_code=mpesa_code, 
-                phone_number=phone, 
-                status="Success"
-            )
-            return JsonResponse({"ResultCode": 0, "ResultDesc": "Payment successful"})
 
-        # Payment failed
-        return JsonResponse({"ResultCode": result_code, "ResultDesc": "Payment failed"})
+@api_view(["GET"])
+@permission_classes([IsAuthenticated])
+def payment_status(request, checkout_id):
+    payment = owned_payment(checkout_id, request.user)
+    if payment is None:
+        return Response({"error": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
+    return Response({"status": payment.status, "receipt": payment.mpesa_receipt_number, "booking_id": payment.booking_id})
 
-    except (json.JSONDecodeError, KeyError) as e:
-        return HttpResponseBadRequest(f"Invalid request data: {str(e)}")
 
+@api_view(["POST"])
+@permission_classes([IsAuthenticated])
+def stk_status_view(request):
+    checkout_id = request.data.get("checkout_request_id")
+    if not checkout_id:
+        return Response({"error": "checkout_request_id is required."}, status=status.HTTP_400_BAD_REQUEST)
+    payment = owned_payment(checkout_id, request.user)
+    if payment is None:
+        return Response({"error": "Payment not found."}, status=status.HTTP_404_NOT_FOUND)
+    if payment.status == Payment.StatusChoices.PENDING:
+        try:
+            result = query_stk_push(checkout_id)
+            if "ResultCode" in result:
+                metadata = result.get("CallbackMetadata", {}).get("Item", [])
+                finalize_payment(checkout_id, int(result["ResultCode"]), {item.get("Name"): item.get("Value") for item in metadata})
+        except (requests.RequestException, RuntimeError, KeyError):
+            logger.exception("Unable to query M-Pesa status")
+    payment.refresh_from_db()
+    return Response({"status": payment.status, "receipt": payment.mpesa_receipt_number, "booking_id": payment.booking_id})
