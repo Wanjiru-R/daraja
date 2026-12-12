@@ -1,1 +1,1 @@
-stk push
+Django and python stk push 
