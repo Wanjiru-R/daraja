@@ -11,8 +11,11 @@ https://docs.djangoproject.com/en/6.1/ref/settings/
 """
 
 from pathlib import Path
+<<<<<<< HEAD
 from dotenv import load_dotenv
 load_dotenv()
+=======
+>>>>>>> f891b33 (stk-push)
 
 # Build paths inside the project like this: BASE_DIR / 'subdir'.
 BASE_DIR = Path(__file__).resolve().parent.parent
@@ -27,6 +30,7 @@ SECRET_KEY = 'django-insecure-c4+w+#+3fjg6j+j^=+jyu6z_u5ov1zb5-&xhy8o*et1*$p2jig
 # SECURITY WARNING: don't run with debug turned on in production!
 DEBUG = True
 
+<<<<<<< HEAD
 ALLOWED_HOSTS = [
     "127.0.0.1",
     "localhost",
@@ -36,6 +40,9 @@ CSRF_TRUSTED_ORIGINS = [
     "https://showdown-juncture-dutiful.ngrok-free.dev"
     ]
 
+=======
+ALLOWED_HOSTS = []
+>>>>>>> f891b33 (stk-push)
 
 
 # Application definition
@@ -49,7 +56,10 @@ INSTALLED_APPS = [
     'django.contrib.staticfiles',
     'mpesa',
     'django_bootstrap5',
+<<<<<<< HEAD
     'rest_framework',
+=======
+>>>>>>> f891b33 (stk-push)
 ]
 
 MIDDLEWARE = [
@@ -138,6 +148,7 @@ MAILERS = {
         'BACKEND': 'django.core.mail.backends.console.EmailBackend',
     },
 }
+<<<<<<< HEAD
 import os
 MPESA_ENVIRONMENT = os.getenv("MPESA_ENVIRONMENT")
 MPESA_CONSUMER_KEY = os.getenv("MPESA_CONSUMER_KEY")
@@ -146,3 +157,5 @@ MPESA_SHORTCODE = os.getenv("MPESA_SHORTCODE")
 MPESA_PASSKEY = os.getenv("MPESA_PASSKEY")
 MPESA_CALLBACK_URL = os.getenv("MPESA_CALLBACK_URL")
 MPESA_BASE_URL = os.getenv("MPESA_BASE_URL",)
+=======
+>>>>>>> f891b33 (stk-push)
